@@ -85,10 +85,12 @@ Set `sync_test_mode` on a disposable test job. It does not affect discovery.
 | --- | --- |
 | `ok` (default) | Emit mock Singer records normally. |
 | `fail` | Exit with a synthetic `403 Forbidden` error. |
-| `oom_then_fail` | Trigger a container OOM at or below `oom_at_or_below_mib` (required); return the synthetic 403 on a larger tier. Choose a threshold between the initial and retry limits. |
+| `oom_then_fail` | On Hotglue, trigger an OOM until the job records one, then return the synthetic 403. |
 | `always_oom` | Trigger a container OOM on every attempt, regardless of tier. |
 
-OOM modes require a Linux container with a visible cgroup memory limit of at most 64 GiB. Run them only on disposable jobs, one at a time. The tap stops with an error if it reaches its allocation bound without an OOM.
+Set `oom_at_or_below_mib` to run `oom_then_fail` without Hotglue job history. The tap triggers an OOM at or below that limit and returns the synthetic 403 above it. Leave it unset on Hotglue if retry attempts use the same memory tier.
+
+OOM modes require a Linux container with a memory limit of at most 64 GiB. The tap reads the limit from cgroups or ECS task metadata. Run these modes only on disposable jobs, one at a time. The tap stops with an error if it reaches its allocation bound without an OOM.
 
 ### Stream Filtering
 
@@ -323,4 +325,4 @@ tap-mock --config config.json --catalog catalog-customers.json
 
 ## Contributing
 
-[Add contribution guidelines here] 
+[Add contribution guidelines here]

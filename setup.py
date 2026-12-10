@@ -18,4 +18,4 @@ setup(name='tap-mock',
       ''',
       packages=['tap_mock'],
       include_package_data=True,
-)
+) 

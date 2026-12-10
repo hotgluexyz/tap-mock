@@ -1,88 +1,17 @@
-import json
 import os
-import resource
 import shutil
-import time
 from datetime import datetime
-from pathlib import Path
 from typing import List
-from urllib.request import urlopen
 
 from hotglue_singer_sdk import Tap, Stream, typing as th
 
 from tap_mock.auth import MockOAuthAuthenticator
+from tap_mock.memory import MIB, has_prior_oom, memory_limit, trigger_oom
 from tap_mock.streams import CustomersStream, OpportunitiesStream
 
 JOB_ID = os.getenv("JOB_ID")
 LOCAL_ROOT = f"/home/hotglue/{JOB_ID}"
 SYNC_OUTPUT_PATH = f"{LOCAL_ROOT}/sync-output"
-MIB = 1024**2
-
-
-def _cgroup_memory() -> tuple[int, Path] | None:
-    """Return the bounded cgroup limit in bytes and its usage file, if visible."""
-    cgroup = Path("/sys/fs/cgroup")
-    for limit_path, usage_path in (
-        ("memory.max", "memory.current"),
-        ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes"),
-    ):
-        limit_file = cgroup / limit_path
-        if limit_file.is_file():
-            limit = limit_file.read_text().strip()
-            if limit != "max" and 0 < int(limit) <= 64 * 1024 * MIB:
-                return int(limit), cgroup / usage_path
-    return None
-
-
-def _memory_limit() -> tuple[int, Path | None]:
-    """Return the limit in bytes, falling back to ECS when cgroups are hidden."""
-    cgroup_memory = _cgroup_memory()
-    if cgroup_memory is not None:
-        return cgroup_memory
-
-    metadata_uri = os.environ.get("ECS_CONTAINER_METADATA_URI_V4")
-    if metadata_uri:
-        with urlopen(f"{metadata_uri}/task", timeout=3) as response:
-            limit = int(json.load(response)["Limits"]["Memory"])
-        if 0 < limit <= 64 * 1024:
-            return limit * MIB, None
-    raise RuntimeError("OOM test requires a container memory limit of at most 64 GiB")
-
-
-def _has_prior_oom() -> bool:
-    """Read the OOM count recorded across attempts of this Hotglue job."""
-    import boto3
-
-    details = boto3.client("s3").get_object(
-        Bucket=os.environ["ENV_ID"], Key=f"{os.environ['JOB_ROOT']}/job-details.json"
-    )
-    with details["Body"] as body:
-        return json.load(body).get("memory_failure_qty", 0) > 0
-
-
-def _trigger_oom(limit: int, usage_file: Path | None) -> None:
-    """Commit memory pages until the kernel kills the tap or it reaches the bound."""
-    chunk_size = min(16 * MIB, max(MIB, limit // 100))
-    page_size = os.sysconf("SC_PAGE_SIZE")
-    sample_at = limit * (0.92 if usage_file is not None else 0.75)
-    chunks = []
-    sampled = False
-    for _ in range(limit // chunk_size + 1):
-        chunk = bytearray(chunk_size)
-        for offset in range(0, chunk_size, page_size):
-            chunk[offset] = 1
-        chunks.append(chunk)
-        if not sampled:
-            usage = (
-                int(usage_file.read_text())
-                if usage_file is not None
-                else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
-            )
-            if usage > sample_at:
-                # Give Hotglue's one-second sampler time to record the peak RSS.
-                time.sleep(2)
-                sampled = True
-    raise RuntimeError("OOM test reached its allocation bound without a container OOM")
 
 
 class TapMock(Tap):
@@ -202,11 +131,11 @@ class TapMock(Tap):
             mode = self.config.get("sync_test_mode", "ok")
             if mode in ("always_oom", "oom_then_fail"):
                 threshold = self.config.get("oom_at_or_below_mib") if mode == "oom_then_fail" else None
-                if mode == "always_oom" or threshold is not None or not _has_prior_oom():
-                    limit, usage_file = _memory_limit()
+                if mode == "always_oom" or threshold is not None or not has_prior_oom():
+                    limit, usage_file = memory_limit()
                     if threshold is None or limit <= threshold * MIB:
                         self.logger.info("Triggering test OOM at a %d MiB limit", limit // MIB)
-                        _trigger_oom(limit, usage_file)
+                        trigger_oom(limit, usage_file)
             if mode in ("fail", "oom_then_fail"):
                 raise RuntimeError("403 Forbidden (synthetic sync test failure)")
             if mode != "ok":

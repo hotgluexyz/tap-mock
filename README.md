@@ -325,4 +325,4 @@ tap-mock --config config.json --catalog catalog-customers.json
 
 ## Contributing
 
-[Add contribution guidelines here]
+[Add contribution guidelines here] 

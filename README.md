@@ -77,6 +77,19 @@ Create a single `config.json` file with all attributes at the root level. The ta
 - **`records_qty`**: Number of records to generate per stream on a full sync (optional). Defaults to `100` for customers and `50` for opportunities.
 - **`base_date`**: ISO 8601 datetime used as the reference point for generating record timestamps (optional). Defaults to the current UTC time. Useful for producing deterministic data across test runs.
 
+### Sync failure testing
+
+Set `sync_test_mode` on a disposable test job. It does not affect discovery.
+
+| Mode | Sync behavior |
+| --- | --- |
+| `ok` (default) | Emit mock Singer records normally. |
+| `fail` | Exit with a synthetic `403 Forbidden` error. |
+| `oom_then_fail` | Trigger a container OOM at or below `oom_at_or_below_mib` (required); return the synthetic 403 on a larger tier. Choose a threshold between the initial and retry limits. |
+| `always_oom` | Trigger a container OOM on every attempt, regardless of tier. |
+
+OOM modes require a Linux container with a visible cgroup memory limit of at most 64 GiB. Run them only on disposable jobs, one at a time. The tap stops with an error if it reaches its allocation bound without an OOM.
+
 ### Stream Filtering
 
 The tap supports filtering stream data by through a config JSON file

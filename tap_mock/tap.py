@@ -1,6 +1,8 @@
 import os
 import shutil
+import time
 from datetime import datetime
+from pathlib import Path
 from typing import List
 
 from hotglue_singer_sdk import Tap, Stream, typing as th
@@ -11,6 +13,37 @@ from tap_mock.streams import CustomersStream, OpportunitiesStream
 JOB_ID = os.getenv("JOB_ID")
 LOCAL_ROOT = f"/home/hotglue/{JOB_ID}"
 SYNC_OUTPUT_PATH = f"{LOCAL_ROOT}/sync-output"
+MIB = 1024**2
+
+
+def cgroup_memory():
+    for limit_path, usage_path in (
+        ("memory.max", "memory.current"),
+        ("memory/memory.limit_in_bytes", "memory/memory.usage_in_bytes"),
+    ):
+        limit_file = Path("/sys/fs/cgroup") / limit_path
+        if limit_file.is_file():
+            limit = limit_file.read_text().strip()
+            if limit != "max" and 0 < int(limit) <= 64 * 1024 * MIB:
+                return int(limit), Path("/sys/fs/cgroup") / usage_path
+    raise RuntimeError("OOM test requires a container memory limit of at most 64 GiB")
+
+
+def trigger_oom(limit, usage_file):
+    chunk_size = min(16 * MIB, max(MIB, limit // 100))
+    page_size = os.sysconf("SC_PAGE_SIZE")
+    chunks = []
+    sampled = False
+    for _ in range(limit // chunk_size + 1):
+        chunk = bytearray(chunk_size)
+        for offset in range(0, chunk_size, page_size):
+            chunk[offset] = 1
+        chunks.append(chunk)
+        if not sampled and int(usage_file.read_text()) > limit * 0.92:
+            # Give Hotglue's one-second sampler time to record the peak RSS.
+            time.sleep(2)
+            sampled = True
+    raise RuntimeError("OOM test reached its allocation bound without a container OOM")
 
 
 class TapMock(Tap):
@@ -26,6 +59,8 @@ class TapMock(Tap):
         th.Property("api_key", th.StringType()),
         th.Property("records_qty", th.IntegerType()),
         th.Property("base_date", th.StringType()),
+        th.Property("sync_test_mode", th.StringType()),
+        th.Property("oom_at_or_below_mib", th.IntegerType()),
     ).to_dict()
 
     def __init__(self, *args, **kwargs):
@@ -124,6 +159,18 @@ class TapMock(Tap):
 
     def sync_all(self) -> None:
         try:
+            mode = self.config.get("sync_test_mode", "ok")
+            if mode in ("oom_then_fail", "always_oom"):
+                initial_tier = self.config.get("oom_at_or_below_mib", 0)
+                if mode == "oom_then_fail" and initial_tier <= 0:
+                    raise ValueError("oom_then_fail requires a positive oom_at_or_below_mib")
+                limit, usage_file = cgroup_memory()
+                if mode == "always_oom" or limit <= initial_tier * MIB:
+                    trigger_oom(limit, usage_file)
+            if mode in ("fail", "oom_then_fail"):
+                raise RuntimeError("403 Forbidden (synthetic sync test failure)")
+            if mode != "ok":
+                raise ValueError(f"Unknown sync_test_mode: {mode}")
             self._authenticate()
             super().sync_all()
         finally:

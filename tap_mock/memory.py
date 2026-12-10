@@ -1,5 +1,7 @@
 """Detect memory limits and trigger real OOMs for Tap Mock retry tests."""
 
+from __future__ import annotations
+
 import json
 import os
 import resource

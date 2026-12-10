@@ -1,9 +1,12 @@
+import json
 import os
+import resource
 import shutil
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import List
+from urllib.request import urlopen
 
 from hotglue_singer_sdk import Tap, Stream, typing as th
 
@@ -29,6 +32,30 @@ def cgroup_memory():
     raise RuntimeError("OOM test requires a container memory limit of at most 64 GiB")
 
 
+def memory_limit():
+    try:
+        return cgroup_memory()
+    except RuntimeError:
+        metadata_uri = os.environ.get("ECS_CONTAINER_METADATA_URI_V4")
+        if not metadata_uri:
+            raise
+        with urlopen(f"{metadata_uri}/task", timeout=3) as response:
+            limit = int(json.load(response)["Limits"]["Memory"])
+        if not 0 < limit <= 64 * 1024:
+            raise
+        return limit * MIB, None
+
+
+def already_oomed():
+    import boto3
+
+    details = boto3.client("s3").get_object(
+        Bucket=os.environ["ENV_ID"], Key=f"{os.environ['JOB_ROOT']}/job-details.json"
+    )
+    with details["Body"] as body:
+        return json.load(body).get("memory_failure_qty", 0) > 0
+
+
 def trigger_oom(limit, usage_file):
     chunk_size = min(16 * MIB, max(MIB, limit // 100))
     page_size = os.sysconf("SC_PAGE_SIZE")
@@ -39,7 +66,8 @@ def trigger_oom(limit, usage_file):
         for offset in range(0, chunk_size, page_size):
             chunk[offset] = 1
         chunks.append(chunk)
-        if not sampled and int(usage_file.read_text()) > limit * 0.92:
+        usage = int(usage_file.read_text()) if usage_file else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        if not sampled and usage > limit * (0.92 if usage_file else 0.75):
             # Give Hotglue's one-second sampler time to record the peak RSS.
             time.sleep(2)
             sampled = True
@@ -160,12 +188,11 @@ class TapMock(Tap):
     def sync_all(self) -> None:
         try:
             mode = self.config.get("sync_test_mode", "ok")
-            if mode in ("oom_then_fail", "always_oom"):
-                initial_tier = self.config.get("oom_at_or_below_mib", 0)
-                if mode == "oom_then_fail" and initial_tier <= 0:
-                    raise ValueError("oom_then_fail requires a positive oom_at_or_below_mib")
-                limit, usage_file = cgroup_memory()
-                if mode == "always_oom" or limit <= initial_tier * MIB:
+            initial_tier = self.config.get("oom_at_or_below_mib")
+            if mode == "always_oom" or (mode == "oom_then_fail" and (initial_tier is not None or not already_oomed())):
+                limit, usage_file = memory_limit()
+                if mode == "always_oom" or initial_tier is None or limit <= initial_tier * MIB:
+                    self.logger.info("Triggering test OOM at a %d MiB limit", limit // MIB)
                     trigger_oom(limit, usage_file)
             if mode in ("fail", "oom_then_fail"):
                 raise RuntimeError("403 Forbidden (synthetic sync test failure)")

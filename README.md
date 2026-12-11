@@ -77,6 +77,21 @@ Create a single `config.json` file with all attributes at the root level. The ta
 - **`records_qty`**: Number of records to generate per stream on a full sync (optional). Defaults to `100` for customers and `50` for opportunities.
 - **`base_date`**: ISO 8601 datetime used as the reference point for generating record timestamps (optional). Defaults to the current UTC time. Useful for producing deterministic data across test runs.
 
+### Sync failure testing
+
+Set `sync_test_mode` on a disposable test job. It does not affect discovery.
+
+| Mode | Sync behavior |
+| --- | --- |
+| `ok` (default) | Emit mock Singer records normally. |
+| `fail` | Exit with a synthetic `403 Forbidden` error. |
+| `oom_then_fail` | On Hotglue, trigger an OOM until the job records one, then return the synthetic 403. |
+| `always_oom` | Trigger a container OOM on every attempt, regardless of tier. |
+
+Set `oom_at_or_below_mib` to run `oom_then_fail` without Hotglue job history. The tap triggers an OOM at or below that limit and returns the synthetic 403 above it. Leave it unset on Hotglue if retry attempts use the same memory tier.
+
+OOM modes require a Linux container with a memory limit of at most 64 GiB. The tap reads the limit from cgroups or ECS task metadata. Run these modes only on disposable jobs, one at a time. The tap stops with an error if it reaches its allocation bound without an OOM.
+
 ### Stream Filtering
 
 The tap supports filtering stream data by through a config JSON file

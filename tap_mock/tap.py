@@ -6,6 +6,7 @@ from typing import List
 from hotglue_singer_sdk import Tap, Stream, typing as th
 
 from tap_mock.auth import MockOAuthAuthenticator
+from tap_mock.memory import MIB, has_prior_oom, memory_limit, trigger_oom
 from tap_mock.streams import CustomersStream, OpportunitiesStream
 
 JOB_ID = os.getenv("JOB_ID")
@@ -26,6 +27,8 @@ class TapMock(Tap):
         th.Property("api_key", th.StringType()),
         th.Property("records_qty", th.IntegerType()),
         th.Property("base_date", th.StringType()),
+        th.Property("sync_test_mode", th.StringType()),
+        th.Property("oom_at_or_below_mib", th.IntegerType()),
     ).to_dict()
 
     def __init__(self, *args, **kwargs):
@@ -123,7 +126,20 @@ class TapMock(Tap):
         ]
 
     def sync_all(self) -> None:
+        """Emit mock records or simulate the configured sync failure."""
         try:
+            mode = self.config.get("sync_test_mode", "ok")
+            if mode in ("always_oom", "oom_then_fail"):
+                threshold = self.config.get("oom_at_or_below_mib") if mode == "oom_then_fail" else None
+                if mode == "always_oom" or threshold is not None or not has_prior_oom():
+                    limit, usage_file = memory_limit()
+                    if threshold is None or limit <= threshold * MIB:
+                        self.logger.info("Triggering test OOM at a %d MiB limit", limit // MIB)
+                        trigger_oom(limit, usage_file)
+            if mode in ("fail", "oom_then_fail"):
+                raise RuntimeError("403 Forbidden (synthetic sync test failure)")
+            if mode != "ok":
+                raise ValueError(f"Unknown sync_test_mode: {mode}")
             self._authenticate()
             super().sync_all()
         finally:
